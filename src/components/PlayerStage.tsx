@@ -1,7 +1,8 @@
-import { ExternalLink, Loader2, Lock, Music, Pause, Play, RotateCw } from 'lucide-react';
+import { Download, ExternalLink, Loader2, Lock, Music, Pause, Play, RotateCw } from 'lucide-react';
 import type { RefObject } from 'react';
 import type { MediaTrack } from '../types/media';
 import { extractRepoSlugFromSource, formatBytes } from '../utils/media';
+import { buildTrackDownloadUrl } from '../utils/upload';
 
 interface PlayerStageProps {
   stageRef: RefObject<HTMLDivElement | null>;
@@ -82,7 +83,7 @@ export function PlayerStage({
             Sẵn sàng phát Video &amp; Nhạc từ GitHub
           </p>
           <p className="mt-1 max-w-md text-xs text-slate-400">
-            Nhập kho lưu trữ GitHub ở trên để quét tệp media, hoặc mở Nguồn JSON / URL để thêm danh sách phát.
+            Nhập kho lưu trữ GitHub ở trên để quét tệp media, hoặc mở Tải file lên để phát từ máy và lưu lên GitHub.
           </p>
         </div>
       )}
@@ -107,15 +108,25 @@ export function PlayerStage({
           <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">{blockedMessage}</p>
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
             {currentTrack?.url && (
-              <a
-                href={currentTrack.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>Mở ở Tab mới</span>
-              </a>
+              <>
+                <a
+                  href={buildTrackDownloadUrl(currentTrack)}
+                  download={currentTrack.name}
+                  className="flex items-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Tải về máy</span>
+                </a>
+                <a
+                  href={currentTrack.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#121824] hover:bg-slate-800 px-3.5 py-2 text-xs font-medium text-cyan-300 transition-colors"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Mở ở Tab mới</span>
+                </a>
+              </>
             )}
             <a
               href={releasesUrl}

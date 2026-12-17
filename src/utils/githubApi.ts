@@ -1,5 +1,5 @@
-import type { GitHubRepo, GitHubUser, MediaTrack } from '../types/media';
-import { detectMediaType } from './media';
+import type { GitHubReleaseSummary, GitHubRepo, GitHubUser, MediaTrack } from '../types/media';
+import { detectMediaType, normalizeReleaseTag } from './media';
 import { normalizeToken } from './savedAuth';
 
 export function getGitHubHeaders(
@@ -81,16 +81,80 @@ export async function fetchUserReposApi(
   return (await res.json()) as GitHubRepo[];
 }
 
+export async function fetchRepoReleasesApi(
+  owner: string,
+  repo: string,
+  token: string,
+  authScheme: 'Bearer' | 'token'
+): Promise<GitHubReleaseSummary[]> {
+  const res = await fetch(
+    `https://api.github.com/repos/${owner}/${repo}/releases?per_page=50`,
+    {
+      headers: getGitHubHeaders('application/vnd.github+json', token, authScheme),
+    }
+  );
+  if (!res.ok) return [];
+  const data = (await res.json()) as Array<{
+    id: number;
+    tag_name: string;
+    name: string | null;
+    assets?: unknown[];
+  }>;
+  return data.map((r) => ({
+    id: r.id,
+    tag_name: r.tag_name,
+    name: r.name,
+    assetsCount: Array.isArray(r.assets) ? r.assets.length : 0,
+  }));
+}
+
+interface GitHubAssetItem {
+  id: number;
+  name: string;
+  browser_download_url: string;
+  url: string;
+  size?: number;
+}
+
+async function fetchAllReleaseAssets(
+  owner: string,
+  repo: string,
+  releaseId: number,
+  inlineAssets: GitHubAssetItem[] | undefined,
+  token: string,
+  authScheme: 'Bearer' | 'token'
+): Promise<GitHubAssetItem[]> {
+  if (inlineAssets && inlineAssets.length < 30) {
+    return inlineAssets;
+  }
+  const all: GitHubAssetItem[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const res = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/releases/${releaseId}/assets?per_page=100&page=${page}`,
+      {
+        headers: getGitHubHeaders('application/vnd.github+json', token, authScheme),
+      }
+    );
+    if (!res.ok) break;
+    const batch = (await res.json()) as GitHubAssetItem[];
+    all.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return all.length > 0 ? all : inlineAssets || [];
+}
+
 export async function scanGitHubRepoMedia(params: {
   owner: string;
   repo: string;
   branch: string;
   path: string;
+  releaseTag?: string;
   recursive: boolean;
   token: string;
   authScheme: 'Bearer' | 'token';
-}): Promise<{ items: MediaTrack[]; branch: string; isPrivate: boolean }> {
+}): Promise<{ items: MediaTrack[]; branch: string; isPrivate: boolean; releaseTag?: string }> {
   const { owner, repo, path, recursive, token, authScheme } = params;
+  const cleanReleaseTag = params.releaseTag ? normalizeReleaseTag(params.releaseTag) : '';
   let branch = params.branch || 'main';
   const cleanPath = path.trim().replace(/^\/+|\/+$/g, '');
 
@@ -114,6 +178,54 @@ export async function scanGitHubRepoMedia(params: {
   }
 
   let mediaItems: MediaTrack[] = [];
+
+  if (cleanReleaseTag) {
+    const relRes = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/releases/tags/${encodeURIComponent(cleanReleaseTag)}`,
+      {
+        headers: getGitHubHeaders('application/vnd.github+json', token, authScheme),
+      }
+    );
+    if (relRes.status === 404) {
+      throw new Error(`Không tìm thấy Release tag "${cleanReleaseTag}" trong ${owner}/${repo}.`);
+    }
+    if (!relRes.ok) {
+      throw new Error(`Không thể đọc Release tag "${cleanReleaseTag}" (Mã ${relRes.status}).`);
+    }
+    const release = (await relRes.json()) as {
+      id: number;
+      tag_name?: string;
+      name?: string;
+      assets?: GitHubAssetItem[];
+    };
+    const tag = release.tag_name || cleanReleaseTag;
+    const assets = await fetchAllReleaseAssets(
+      owner,
+      repo,
+      release.id,
+      undefined,
+      token,
+      authScheme
+    );
+    for (const asset of assets) {
+      const detected = detectMediaType(asset.name);
+      if (!detected) continue;
+      mediaItems.push({
+        id: `rel-${asset.id}`,
+        name: asset.name,
+        url: asset.browser_download_url,
+        apiUrl: asset.url,
+        isReleaseAsset: true,
+        releaseTag: tag,
+        isPrivate,
+        type: detected.type,
+        ext: detected.ext,
+        size: asset.size || 0,
+        source: `${owner}/${repo} · Release ${tag}${isPrivate ? ' (Private)' : ''}`,
+      });
+    }
+    return { items: mediaItems, branch, isPrivate, releaseTag: tag };
+  }
 
   if (recursive) {
     const treeUrl = `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(
@@ -207,26 +319,29 @@ export async function scanGitHubRepoMedia(params: {
     }
   }
 
-  // Scan GitHub Releases assets
+  // Scan GitHub Releases assets (with pagination for releases with 30+ assets)
   try {
     const relRes = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases?per_page=30`, {
       headers: getGitHubHeaders('application/vnd.github+json', token, authScheme),
     });
     if (relRes.ok) {
       const releases = (await relRes.json()) as Array<{
+        id: number;
         tag_name?: string;
         name?: string;
-        assets?: Array<{
-          id: number;
-          name: string;
-          browser_download_url: string;
-          url: string;
-          size?: number;
-        }>;
+        assets?: GitHubAssetItem[];
       }>;
       for (const release of releases) {
         const tag = release.tag_name || release.name || 'release';
-        for (const asset of release.assets || []) {
+        const assets = await fetchAllReleaseAssets(
+          owner,
+          repo,
+          release.id,
+          release.assets,
+          token,
+          authScheme
+        );
+        for (const asset of assets) {
           const detected = detectMediaType(asset.name);
           if (!detected) continue;
           mediaItems.push({
@@ -235,6 +350,7 @@ export async function scanGitHubRepoMedia(params: {
             url: asset.browser_download_url,
             apiUrl: asset.url,
             isReleaseAsset: true,
+            releaseTag: tag,
             isPrivate,
             type: detected.type,
             ext: detected.ext,

@@ -6,6 +6,7 @@ import {
   formatBytes,
   formatTime,
   getEqualizerPresetGains,
+  normalizeReleaseTag,
   parseGitHubInput,
   parseJsonPlaylist,
   parseRawUrls,
@@ -28,7 +29,7 @@ test('formatTime and formatBytes format accurately', () => {
   assert.equal(formatBytes(1024 * 1024 * 5), '5.0 MB');
 });
 
-test('parseGitHubInput parses owner/repo and full GitHub URLs', () => {
+test('parseGitHubInput parses owner/repo, full URLs, and release tag URLs', () => {
   assert.deepEqual(parseGitHubInput('vu141285-commits/video'), {
     owner: 'vu141285-commits',
     repo: 'video',
@@ -37,6 +38,15 @@ test('parseGitHubInput parses owner/repo and full GitHub URLs', () => {
     owner: 'vu141285-commits',
     repo: 'video',
   });
+  assert.deepEqual(
+    parseGitHubInput('https://github.com/vu141285-commits/phim/releases/tag/meocuocsong'),
+    {
+      owner: 'vu141285-commits',
+      repo: 'phim',
+      releaseTag: 'meocuocsong',
+    }
+  );
+  assert.equal(normalizeReleaseTag(' releases/tag/meo cuoc song '), 'meo-cuoc-song');
   assert.equal(parseGitHubInput('invalid'), null);
 });
 

@@ -1,4 +1,5 @@
 import {
+  Download,
   ExternalLink,
   Heart,
   Link2,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { EqPreset, MediaTrack, RepeatMode } from '../types/media';
 import { formatBytes, formatTime } from '../utils/media';
+import { buildTrackDownloadUrl } from '../utils/upload';
 
 interface PlayerControlsProps {
   currentTrack: MediaTrack | null;
@@ -129,15 +131,25 @@ export function PlayerControls({
             <span>Copy Link</span>
           </button>
           {currentTrack?.url ? (
-            <a
-              href={currentTrack.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0B0F17] hover:bg-slate-800 px-3 py-1.5 text-xs font-medium text-cyan-300 transition-colors"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span>Tab mới</span>
-            </a>
+            <>
+              <a
+                href={buildTrackDownloadUrl(currentTrack)}
+                download={currentTrack.name}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0B0F17] hover:bg-slate-800 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Tải về</span>
+              </a>
+              <a
+                href={currentTrack.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0B0F17] hover:bg-slate-800 px-3 py-1.5 text-xs font-medium text-cyan-300 transition-colors"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Tab mới</span>
+              </a>
+            </>
           ) : null}
         </div>
       </div>

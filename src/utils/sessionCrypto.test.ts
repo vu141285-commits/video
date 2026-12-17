@@ -42,6 +42,11 @@ test('parseCookieHeader extracts decoded cookies', () => {
 test('isAllowedGitHubStreamUrl blocks non-GitHub or non-HTTPS URLs', () => {
   assert.equal(isAllowedGitHubStreamUrl('https://api.github.com/repos/a/b/contents/v.mp4'), true);
   assert.equal(isAllowedGitHubStreamUrl('https://raw.githubusercontent.com/a/b/main/v.mp4'), true);
+  assert.equal(
+    isAllowedGitHubStreamUrl('https://github.com/vu141285-commits/phim/releases/download/meocuocsong/670.mp4'),
+    true
+  );
+  assert.equal(isAllowedGitHubStreamUrl('https://github.com/vu141285-commits/phim'), false);
   assert.equal(isAllowedGitHubStreamUrl('http://api.github.com/repos/a/b'), false);
   assert.equal(isAllowedGitHubStreamUrl('https://evil.example.com/secret'), false);
 });

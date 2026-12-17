@@ -191,7 +191,7 @@ export function LoginModal({
                 </li>
                 <li>
                   Classic: tích quyền <code className="text-cyan-300">repo</code>. Fine-grained: cấp{' '}
-                  <code className="text-cyan-300">Contents: Read-only</code>.
+                  <code className="text-cyan-300">Contents: Read and write</code> (nếu muốn tải file lên Repo/Release).
                 </li>
               </ol>
             </div>

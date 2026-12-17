@@ -12,6 +12,7 @@ export interface MediaTrack {
   url: string;
   apiUrl?: string;
   isReleaseAsset?: boolean;
+  releaseTag?: string;
   isPrivate?: boolean;
   type: MediaType;
   ext: string;
@@ -19,10 +20,18 @@ export interface MediaTrack {
   source: string;
 }
 
+export interface GitHubReleaseSummary {
+  id: number;
+  tag_name: string;
+  name: string | null;
+  assetsCount: number;
+}
+
 export interface RepoHistoryEntry {
   repo: string;
   branch: string;
   path: string;
+  releaseTag?: string;
 }
 
 export interface GitHubUser {

@@ -43,7 +43,7 @@ export function Header({
             className="flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Upload className="h-4 w-4 text-cyan-400" />
-            <span>Nguồn JSON / URL</span>
+            <span>Tải file lên</span>
           </button>
           {user && (
             <button
@@ -71,7 +71,7 @@ export function Header({
           <button
             type="button"
             onClick={onOpenSource}
-            aria-label="Nhập nguồn Media"
+            aria-label="Tải file lên"
             className="md:hidden rounded-lg border border-slate-800 bg-[#121824] p-2 text-slate-300 hover:text-white transition-colors"
           >
             <Upload className="h-4 w-4 text-cyan-400" />

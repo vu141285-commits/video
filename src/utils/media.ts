@@ -31,8 +31,49 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-export function parseGitHubInput(rawInput: string): { owner: string; repo: string } | null {
+export interface ParsedGitHubInput {
+  owner: string;
+  repo: string;
+  releaseTag?: string;
+  branch?: string;
+  path?: string;
+}
+
+export function normalizeReleaseTag(rawTag: string): string {
+  return String(rawTag || '')
+    .trim()
+    .replace(/^releases\/tag\//i, '')
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\s+/g, '-');
+}
+
+export function parseGitHubInput(rawInput: string): ParsedGitHubInput | null {
   const trimmed = String(rawInput || '').trim().replace(/\/+$/, '');
+  const releaseMatch = trimmed.match(/github\.com\/([^/]+)\/([^/]+)\/releases\/tag\/([^?#]+)/i);
+  if (releaseMatch) {
+    let tag = releaseMatch[3];
+    try {
+      tag = decodeURIComponent(tag);
+    } catch {
+      // keep raw
+    }
+    return {
+      owner: releaseMatch[1],
+      repo: releaseMatch[2].replace(/\.git$/i, ''),
+      releaseTag: normalizeReleaseTag(tag),
+    };
+  }
+
+  const treeMatch = trimmed.match(/github\.com\/([^/]+)\/([^/]+)\/tree\/([^/]+)(?:\/(.*))?$/i);
+  if (treeMatch) {
+    return {
+      owner: treeMatch[1],
+      repo: treeMatch[2].replace(/\.git$/i, ''),
+      branch: treeMatch[3],
+      path: treeMatch[4] ? treeMatch[4].replace(/^\/+|\/+$/g, '') : '',
+    };
+  }
+
   const urlMatch = trimmed.match(/github\.com\/([^/]+)\/([^/]+)/i);
   if (urlMatch) {
     return { owner: urlMatch[1], repo: urlMatch[2].replace(/\.git$/i, '') };

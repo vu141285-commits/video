@@ -1,4 +1,4 @@
-import { Film, Heart, ListMusic, Music, Search, Upload } from 'lucide-react';
+import { Film, Heart, ListMusic, Music, Search, Tag, Upload } from 'lucide-react';
 import type { FilterMode, MediaTrack } from '../types/media';
 import { formatBytes } from '../utils/media';
 
@@ -6,6 +6,7 @@ interface PlaylistSidebarProps {
   playlist: MediaTrack[];
   currentIndex: number;
   filter: FilterMode;
+  selectedReleaseTag: string;
   searchQuery: string;
   sourceLabel: string;
   autoplay: boolean;
@@ -13,6 +14,7 @@ interface PlaylistSidebarProps {
   isScanning: boolean;
   onSearchChange: (q: string) => void;
   onFilterChange: (f: FilterMode) => void;
+  onReleaseTagChange: (tag: string) => void;
   onAutoplayChange: (v: boolean) => void;
   onSelectTrack: (idx: number) => void;
   onToggleFavorite: (url: string) => void;
@@ -23,6 +25,7 @@ export function PlaylistSidebar({
   playlist,
   currentIndex,
   filter,
+  selectedReleaseTag,
   searchQuery,
   sourceLabel,
   autoplay,
@@ -30,11 +33,16 @@ export function PlaylistSidebar({
   isScanning,
   onSearchChange,
   onFilterChange,
+  onReleaseTagChange,
   onAutoplayChange,
   onSelectTrack,
   onToggleFavorite,
   onOpenSourceModal,
 }: PlaylistSidebarProps) {
+  const releaseTags = Array.from(
+    new Set(playlist.map((item) => item.releaseTag).filter((t): t is string => Boolean(t)))
+  );
+
   const query = searchQuery.toLowerCase();
   const filtered = playlist
     .map((item, idx) => ({ item, idx }))
@@ -42,6 +50,7 @@ export function PlaylistSidebar({
       if (filter === 'video' && item.type !== 'video') return false;
       if (filter === 'audio' && item.type !== 'audio') return false;
       if (filter === 'fav' && !favorites.includes(item.url)) return false;
+      if (selectedReleaseTag && item.releaseTag !== selectedReleaseTag) return false;
       if (query && !item.name.toLowerCase().includes(query)) return false;
       return true;
     });
@@ -115,6 +124,37 @@ export function PlaylistSidebar({
             </button>
           ))}
         </div>
+
+        {releaseTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <Tag className="h-3 w-3 text-slate-400 shrink-0" />
+            <button
+              type="button"
+              onClick={() => onReleaseTagChange('')}
+              className={`rounded-md border px-2 py-0.5 transition-colors cursor-pointer ${
+                selectedReleaseTag === ''
+                  ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300 font-semibold'
+                  : 'border-slate-800 bg-[#0B0F17] text-slate-400 hover:text-white'
+              }`}
+            >
+              Tất cả Tag
+            </button>
+            {releaseTags.map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => onReleaseTagChange(tag)}
+                className={`rounded-md border px-2 py-0.5 font-mono transition-colors cursor-pointer ${
+                  selectedReleaseTag === tag
+                    ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-300 font-semibold'
+                    : 'border-slate-800 bg-[#0B0F17] text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                {tag}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2" data-testid="playlist-items">
@@ -146,7 +186,7 @@ export function PlaylistSidebar({
                 className="mt-4 flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0B0F17] hover:bg-slate-800 px-3.5 py-2 text-xs font-medium text-cyan-300 transition-colors cursor-pointer"
               >
                 <Upload className="h-3.5 w-3.5" />
-                <span>Nhập JSON / URL</span>
+                <span>Tải file lên / Nhập URL</span>
               </button>
             )}
           </div>
@@ -192,6 +232,12 @@ export function PlaylistSidebar({
                     </p>
                     <p className="mt-0.5 truncate text-[11px] text-slate-400">
                       <span className="font-mono">{item.ext}</span>
+                      {item.releaseTag ? (
+                        <>
+                          <span aria-hidden="true"> · </span>
+                          <span className="font-mono text-cyan-300/90">{item.releaseTag}</span>
+                        </>
+                      ) : null}
                       <span aria-hidden="true"> · </span>
                       <span className="tabular-nums">{formatBytes(item.size)}</span>
                     </p>

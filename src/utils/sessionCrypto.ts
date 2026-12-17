@@ -93,7 +93,17 @@ export function isAllowedGitHubStreamUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return false;
-    return parsed.hostname === 'api.github.com' || parsed.hostname === 'raw.githubusercontent.com';
+    if (
+      parsed.hostname === 'api.github.com' ||
+      parsed.hostname === 'raw.githubusercontent.com' ||
+      parsed.hostname === 'release-assets.githubusercontent.com'
+    ) {
+      return true;
+    }
+    if (parsed.hostname === 'github.com' && parsed.pathname.includes('/releases/download/')) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }

@@ -20,10 +20,34 @@ import type {
   SavedGitHubAccount,
   ToastMessage,
 } from './types/media';
-import { fetchUserReposApi, getGitHubHeaders, scanGitHubRepoMedia, verifyGitHubToken } from './utils/githubApi';
-import { getEqualizerPresetGains, parseGitHubInput, parseJsonPlaylist, parseRawUrls } from './utils/media';
+import {
+  fetchRepoReleasesApi,
+  fetchUserReposApi,
+  getGitHubHeaders,
+  scanGitHubRepoMedia,
+  verifyGitHubToken,
+} from './utils/githubApi';
+import {
+  getEqualizerPresetGains,
+  normalizeReleaseTag,
+  parseGitHubInput,
+  parseJsonPlaylist,
+  parseRawUrls,
+} from './utils/media';
 import { removeSavedAccount, resolveAutoLoginAccount, upsertSavedAccount } from './utils/savedAuth';
 import { safeStorageGet, safeStorageGetAsync, safeStorageRemove, safeStorageSet } from './utils/storage';
+import {
+  buildChunkRanges,
+  CHUNK_UPLOAD_CONCURRENCY,
+  CHUNK_UPLOAD_THRESHOLD,
+  createLocalMediaTracks,
+  FILE_UPLOAD_CONCURRENCY,
+  formatTransferRate,
+  GITHUB_UPLOAD_CONCURRENCY,
+  summarizeBatchProgress,
+  UPLOAD_CHUNK_SIZE,
+  type BatchUploadItemState,
+} from './utils/upload';
 
 const STORAGE_KEYS = {
   SAVED_ACCOUNTS: 'gitstream_saved_accounts',
@@ -86,6 +110,7 @@ export default function App() {
   const [repoInput, setRepoInput] = useState('vu141285-commits/video');
   const [branchInput, setBranchInput] = useState('main');
   const [pathInput, setPathInput] = useState('');
+  const [releaseTagInput, setReleaseTagInput] = useState('');
   const [recursive, setRecursive] = useState(true);
   const [isScanning, setIsScanning] = useState(false);
   const [repoHistory, setRepoHistory] = useState<RepoHistoryEntry[]>(() =>
@@ -98,6 +123,7 @@ export default function App() {
   const [sourceLabel, setSourceLabel] = useState('Nguồn: Chưa chọn nguồn');
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
+  const [selectedReleaseTag, setSelectedReleaseTag] = useState('');
   const [autoplay, setAutoplay] = useState(true);
   const [favorites, setFavorites] = useState<string[]>(() =>
     loadJsonStorage<string[]>(STORAGE_KEYS.FAVORITES, [])
@@ -108,6 +134,13 @@ export default function App() {
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeBlobUrlRef = useRef<string | null>(null);
+  const localBlobUrlsRef = useRef<string[]>([]);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const activeUploadIdsRef = useRef<Set<string>>(new Set());
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgressText, setUploadProgressText] = useState<string | null>(null);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -498,6 +531,7 @@ export default function App() {
     return () => {
       if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
       if (activeBlobUrlRef.current) URL.revokeObjectURL(activeBlobUrlRef.current);
+      localBlobUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
     };
   }, []);
 
@@ -729,7 +763,13 @@ export default function App() {
   const saveHistoryEntry = useCallback((entry: RepoHistoryEntry) => {
     setRepoHistory((prev) => {
       const filtered = prev.filter(
-        (h) => !(h.repo === entry.repo && h.branch === entry.branch && h.path === entry.path)
+        (h) =>
+          !(
+            h.repo === entry.repo &&
+            h.branch === entry.branch &&
+            h.path === entry.path &&
+            (h.releaseTag || '') === (entry.releaseTag || '')
+          )
       );
       const next = [entry, ...filtered].slice(0, 6);
       safeStorageSet(STORAGE_KEYS.REPO_HISTORY, JSON.stringify(next));
@@ -738,14 +778,16 @@ export default function App() {
   }, []);
 
   const runRepoScan = useCallback(
-    async (owner: string, repo: string, branch: string, path: string) => {
+    async (owner: string, repo: string, branch: string, path: string, releaseTag?: string) => {
       setIsScanning(true);
       try {
+        const cleanTag = releaseTag ? normalizeReleaseTag(releaseTag) : '';
         const result = await scanGitHubRepoMedia({
           owner,
           repo,
           branch,
           path,
+          releaseTag: cleanTag || undefined,
           recursive,
           token: githubToken,
           authScheme: githubAuthScheme,
@@ -757,13 +799,24 @@ export default function App() {
         }
 
         setPlaylist(result.items);
-        setSourceLabel(`Nguồn: ${owner}/${repo} (${result.branch})`);
+        setSelectedReleaseTag('');
+        setSourceLabel(
+          result.releaseTag
+            ? `Nguồn: ${owner}/${repo} · Release ${result.releaseTag}`
+            : `Nguồn: ${owner}/${repo} (${result.branch})`
+        );
         saveHistoryEntry({
           repo: `${owner}/${repo}`,
           branch: result.branch,
           path: path.trim().replace(/^\/+|\/+$/g, ''),
+          ...(result.releaseTag ? { releaseTag: result.releaseTag } : {}),
         });
-        addToast(`Đã tìm thấy ${result.items.length} tệp media từ ${owner}/${repo}!`, 'success');
+        addToast(
+          result.releaseTag
+            ? `Đã tìm thấy ${result.items.length} tệp trong Release "${result.releaseTag}" của ${owner}/${repo}!`
+            : `Đã tìm thấy ${result.items.length} tệp media từ ${owner}/${repo}!`,
+          'success'
+        );
         await loadTrack(0, result.items, true);
       } catch (err) {
         const requiresAuth = (err as Error & { requiresAuth?: boolean })?.requiresAuth;
@@ -787,7 +840,23 @@ export default function App() {
       addToast('Vui lòng nhập đúng định dạng owner/repo hoặc URL GitHub.', 'warning');
       return;
     }
-    void runRepoScan(parsed.owner, parsed.repo, branchInput.trim() || 'main', pathInput);
+
+    const effectiveTag = parsed.releaseTag || normalizeReleaseTag(releaseTagInput);
+    const effectiveBranch = parsed.branch || branchInput.trim() || 'main';
+    const effectivePath = parsed.path !== undefined ? parsed.path : pathInput;
+
+    if (parsed.releaseTag) {
+      setRepoInput(`${parsed.owner}/${parsed.repo}`);
+      setReleaseTagInput(parsed.releaseTag);
+    }
+    if (parsed.branch) {
+      setBranchInput(parsed.branch);
+    }
+    if (parsed.path !== undefined) {
+      setPathInput(parsed.path);
+    }
+
+    void runRepoScan(parsed.owner, parsed.repo, effectiveBranch, effectivePath, effectiveTag);
   };
 
   // Favorites
@@ -837,6 +906,502 @@ export default function App() {
     setIsSourceOpen(false);
     addToast(`Đã nạp ${items.length} đường dẫn!`, 'success');
     void loadTrack(0, items, false);
+  };
+
+  const handleAddLocalFiles = (files: File[]) => {
+    const descriptors = files.map((file) => {
+      const objectUrl = URL.createObjectURL(file);
+      localBlobUrlsRef.current.push(objectUrl);
+      return {
+        name: file.name,
+        size: file.size,
+        objectUrl,
+      };
+    });
+
+    const { tracks, skipped } = createLocalMediaTracks(descriptors);
+    if (skipped.length > 0) {
+      addToast(`Bỏ qua ${skipped.length} tệp không phải video/nhạc được hỗ trợ.`, 'warning');
+    }
+    if (tracks.length === 0) return;
+
+    const startIdx = playlist.length;
+    const nextPlaylist = [...playlist, ...tracks];
+    setPlaylist(nextPlaylist);
+    if (playlist.length === 0) {
+      setSourceLabel('Nguồn: Tệp trên máy');
+    }
+    setIsSourceOpen(false);
+    addToast(`Đã thêm ${tracks.length} tệp từ máy vào danh sách phát!`, 'success');
+    void loadTrack(startIdx, nextPlaylist, true);
+  };
+
+  const handleCancelUpload = useCallback(async () => {
+    uploadAbortRef.current?.abort();
+    const uploadIds = Array.from(activeUploadIdsRef.current);
+    activeUploadIdsRef.current.clear();
+    if (uploadIds.length > 0) {
+      await fetch('/api/github/upload/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uploadIds }),
+      }).catch(() => {});
+    }
+    setIsUploading(false);
+    setUploadProgressText(null);
+    setUploadPercent(null);
+    addToast('Đã hủy tải lên.', 'info');
+  }, [addToast]);
+
+  const handleUploadToGitHub = async (params: {
+    files: File[];
+    owner: string;
+    repo: string;
+    branch: string;
+    path: string;
+    releaseTag: string;
+    mode: 'auto' | 'contents' | 'release';
+    onFileUploaded?: (file: File) => void;
+  }): Promise<boolean> => {
+    const { files, owner, repo, branch, path, releaseTag, mode, onFileUploaded } = params;
+    const cleanTag = normalizeReleaseTag(releaseTag) || 'media-uploads';
+    const ac = new AbortController();
+    uploadAbortRef.current = ac;
+    activeUploadIdsRef.current.clear();
+    setIsUploading(true);
+    setUploadError(null);
+    setUploadPercent(0);
+    const uploadedTracks: MediaTrack[] = [];
+
+    const parseJsonSafe = async (res: Response) => {
+      try {
+        return (await res.json()) as {
+          ok?: boolean;
+          prepareId?: string;
+          uploadId?: string;
+          chunkSize?: number;
+          status?: 'receiving' | 'processing' | 'done' | 'error' | 'cancelled';
+          stage?: string;
+          githubBytesSent?: number;
+          totalBytes?: number;
+          track?: MediaTrack;
+          error?: string;
+        };
+      } catch {
+        return {};
+      }
+    };
+
+    const itemStates: BatchUploadItemState[] = files.map((f) => ({
+      totalBytes: Math.max(1, f.size),
+      serverBytes: 0,
+      githubBytes: 0,
+      done: false,
+    }));
+
+    const speedSamples: Array<{ t: number; bytes: number }> = [];
+    let lastUiUpdate = 0;
+
+    const refreshBatchProgress = (activeLabel?: string, force = false) => {
+      if (ac.signal.aborted) return;
+      const now = Date.now();
+      if (!force && now - lastUiUpdate < 160) return;
+      lastUiUpdate = now;
+
+      const summary = summarizeBatchProgress(itemStates);
+      let combinedTransferred = 0;
+      for (const st of itemStates) {
+        combinedTransferred += st.done ? st.totalBytes * 2 : st.serverBytes + st.githubBytes;
+      }
+
+      speedSamples.push({ t: now, bytes: combinedTransferred });
+      while (speedSamples.length > 1 && now - speedSamples[0].t > 3000) {
+        speedSamples.shift();
+      }
+      let rate = 0;
+      if (speedSamples.length >= 2) {
+        const dt = (now - speedSamples[0].t) / 1000;
+        const db = combinedTransferred - speedSamples[0].bytes;
+        if (dt > 0.25 && db > 0) rate = db / dt;
+      }
+
+      setUploadPercent(summary.overallPercent);
+      const rateSuffix = rate > 0 ? ` · ${formatTransferRate(rate)}` : '';
+      const countText = `${summary.completedCount}/${summary.totalCount} tệp`;
+      setUploadProgressText(
+        activeLabel
+          ? `${activeLabel} (${countText} · ${summary.overallPercent}%${rateSuffix})`
+          : `Đang đẩy song song (${countText} · ${summary.overallPercent}%${rateSuffix})`
+      );
+    };
+
+    const sendChunkXhr = (
+      uploadId: string,
+      slice: Blob,
+      offset: number,
+      chunkIndex: number,
+      onProgress: (loaded: number) => void
+    ) =>
+      new Promise<{ githubBytesSent?: number }>((resolve, reject) => {
+        if (ac.signal.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/github/upload/chunk', true);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.setRequestHeader('x-upload-id', uploadId);
+        xhr.setRequestHeader('x-chunk-offset', String(offset));
+        xhr.setRequestHeader('x-chunk-index', String(chunkIndex));
+
+        const onAbort = () => xhr.abort();
+        ac.signal.addEventListener('abort', onAbort, { once: true });
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) onProgress(ev.loaded);
+        };
+        xhr.onload = () => {
+          ac.signal.removeEventListener('abort', onAbort);
+          if (xhr.status >= 200 && xhr.status < 300) {
+            onProgress(slice.size);
+            let githubBytesSent: number | undefined;
+            try {
+              const parsed = JSON.parse(xhr.responseText) as { githubBytesSent?: number };
+              if (typeof parsed.githubBytesSent === 'number') {
+                githubBytesSent = parsed.githubBytesSent;
+              }
+            } catch {
+              // ignore
+            }
+            resolve({ githubBytesSent });
+          } else {
+            let errMsg = `Lỗi truyền dữ liệu (Mã ${xhr.status}).`;
+            try {
+              const parsed = JSON.parse(xhr.responseText) as { error?: string };
+              if (parsed.error) errMsg = parsed.error;
+            } catch {
+              // ignore
+            }
+            reject(new Error(errMsg));
+          }
+        };
+        xhr.onerror = () => {
+          ac.signal.removeEventListener('abort', onAbort);
+          reject(new Error('Lỗi kết nối mạng khi truyền mảnh dữ liệu.'));
+        };
+        xhr.onabort = () => {
+          ac.signal.removeEventListener('abort', onAbort);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        xhr.send(slice);
+      });
+
+    const recordCompletedTrack = (idx: number, file: File, track: MediaTrack) => {
+      itemStates[idx].serverBytes = itemStates[idx].totalBytes;
+      itemStates[idx].githubBytes = itemStates[idx].totalBytes;
+      itemStates[idx].done = true;
+      uploadedTracks.push(track);
+      onFileUploaded?.(file);
+      setPlaylist((prev) => [...prev, track]);
+      refreshBatchProgress(undefined, true);
+    };
+
+    try {
+      setUploadProgressText(`Kiểm tra Repo & Release...`);
+      const prepRes = await fetch('/api/github/upload/prepare', {
+        method: 'POST',
+        signal: ac.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(githubToken
+            ? { 'x-github-token': githubToken, 'x-github-scheme': githubAuthScheme }
+            : {}),
+        },
+        body: JSON.stringify({
+          owner,
+          repo,
+          branch,
+          releaseTag: cleanTag,
+          mode,
+        }),
+      });
+      const prepPayload = await parseJsonSafe(prepRes);
+      if (!prepRes.ok || !prepPayload.prepareId) {
+        throw new Error(
+          prepPayload.error || `Không thể truy cập ${owner}/${repo} (Mã ${prepRes.status}).`
+        );
+      }
+      const prepareId = prepPayload.prepareId;
+
+      const activeGitHubJobs = new Set<Promise<void>>();
+
+      const waitForGitHubSlot = async () => {
+        while (activeGitHubJobs.size >= GITHUB_UPLOAD_CONCURRENCY && !ac.signal.aborted) {
+          await Promise.race(activeGitHubJobs);
+        }
+      };
+
+      const scheduleGitHubJob = (job: Promise<void>) => {
+        activeGitHubJobs.add(job);
+        const remove = () => {
+          activeGitHubJobs.delete(job);
+        };
+        job.then(remove, remove);
+      };
+
+      const processSingleFile = async (idx: number) => {
+        if (ac.signal.aborted) return;
+        const file = files[idx];
+
+        if (file.size <= CHUNK_UPLOAD_THRESHOLD) {
+          await waitForGitHubSlot();
+          if (ac.signal.aborted) return;
+
+          const smallJob = (async () => {
+            refreshBatchProgress(`Truyền thẳng ${file.name}`, true);
+            const res = await fetch('/api/github/upload', {
+              method: 'POST',
+              signal: ac.signal,
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'x-github-owner': owner,
+                'x-github-repo': repo,
+                'x-github-branch': branch,
+                'x-github-path': encodeURIComponent(path),
+                'x-file-name': encodeURIComponent(file.name),
+                'x-release-tag': encodeURIComponent(cleanTag),
+                'x-upload-mode': mode,
+                ...(githubToken
+                  ? { 'x-github-token': githubToken, 'x-github-scheme': githubAuthScheme }
+                  : {}),
+              },
+              body: file,
+            });
+            const payload = await parseJsonSafe(res);
+            if (!res.ok || !payload.track) {
+              throw new Error(
+                payload.error || `Tải lên "${file.name}" thất bại (Mã ${res.status}).`
+              );
+            }
+            recordCompletedTrack(idx, file, payload.track);
+          })();
+          scheduleGitHubJob(smallJob);
+          return;
+        }
+
+        // Bound in-flight GitHub streams so browser & relay stay saturated without saturating memory
+        await waitForGitHubSlot();
+        if (ac.signal.aborted) return;
+
+        const initialChunkCount = buildChunkRanges(file.size, UPLOAD_CHUNK_SIZE).length;
+        refreshBatchProgress(`Khởi tạo luồng ${file.name}`, true);
+        const initRes = await fetch('/api/github/upload/init', {
+          method: 'POST',
+          signal: ac.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(githubToken
+              ? { 'x-github-token': githubToken, 'x-github-scheme': githubAuthScheme }
+              : {}),
+          },
+          body: JSON.stringify({
+            owner,
+            repo,
+            branch,
+            path,
+            fileName: file.name,
+            releaseTag: cleanTag,
+            mode,
+            prepareId,
+            totalBytes: file.size,
+            totalChunks: initialChunkCount,
+          }),
+        });
+        const initPayload = await parseJsonSafe(initRes);
+        if (!initRes.ok || !initPayload.uploadId) {
+          throw new Error(
+            initPayload.error ||
+              `Không thể khởi tạo tải lên "${file.name}" (Mã ${initRes.status}).`
+          );
+        }
+
+        const uploadId = initPayload.uploadId;
+        activeUploadIdsRef.current.add(uploadId);
+        const chunkSize = initPayload.chunkSize || UPLOAD_CHUNK_SIZE;
+        const ranges = buildChunkRanges(file.size, chunkSize);
+        const chunkLoaded = new Array<number>(ranges.length).fill(0);
+
+        let nextRangeIdx = 0;
+        const uploadChunkWorker = async () => {
+          while (!ac.signal.aborted) {
+            const myIdx = nextRangeIdx;
+            nextRangeIdx += 1;
+            if (myIdx >= ranges.length) return;
+            const range = ranges[myIdx];
+            const slice = file.slice(range.start, range.end);
+
+            let lastErr: unknown;
+            for (let attempt = 0; attempt < 3; attempt++) {
+              if (ac.signal.aborted) return;
+              try {
+                const chunkAck = await sendChunkXhr(uploadId, slice, range.start, range.index, (loaded) => {
+                  chunkLoaded[myIdx] = Math.min(slice.size, loaded);
+                  let sum = 0;
+                  for (let k = 0; k < chunkLoaded.length; k++) sum += chunkLoaded[k];
+                  itemStates[idx].serverBytes = sum;
+                  refreshBatchProgress(`Truyền thẳng lên GitHub (${CHUNK_UPLOAD_CONCURRENCY} luồng)`);
+                });
+                if (typeof chunkAck.githubBytesSent === 'number') {
+                  itemStates[idx].githubBytes = Math.max(
+                    itemStates[idx].githubBytes,
+                    chunkAck.githubBytesSent
+                  );
+                  refreshBatchProgress(`Truyền thẳng lên GitHub (${CHUNK_UPLOAD_CONCURRENCY} luồng)`);
+                }
+                lastErr = null;
+                break;
+              } catch (err) {
+                lastErr = err;
+                if (ac.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+                  throw err;
+                }
+                chunkLoaded[myIdx] = 0;
+                await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+              }
+            }
+            if (lastErr) throw lastErr;
+          }
+        };
+
+        const workerCount = Math.min(CHUNK_UPLOAD_CONCURRENCY, ranges.length);
+        await Promise.all(Array.from({ length: workerCount }, () => uploadChunkWorker()));
+
+        if (ac.signal.aborted) return;
+        itemStates[idx].serverBytes = itemStates[idx].totalBytes;
+        refreshBatchProgress(`Hoàn tất đẩy lên GitHub`, true);
+
+        const completeRes = await fetch('/api/github/upload/complete', {
+          method: 'POST',
+          signal: ac.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uploadId }),
+        });
+        const completePayload = await parseJsonSafe(completeRes);
+        if (!completeRes.ok) {
+          throw new Error(
+            completePayload.error ||
+              `Hoàn tất tải lên "${file.name}" thất bại (Mã ${completeRes.status}).`
+          );
+        }
+
+        if (completePayload.track) {
+          activeUploadIdsRef.current.delete(uploadId);
+          recordCompletedTrack(idx, file, completePayload.track);
+        } else {
+          const pollJob = (async () => {
+            try {
+              while (!ac.signal.aborted) {
+                await new Promise((r) => setTimeout(r, 450));
+                if (ac.signal.aborted) return;
+                const statusRes = await fetch(
+                  `/api/github/upload/status/${encodeURIComponent(uploadId)}`,
+                  { signal: ac.signal }
+                );
+                const statusPayload = await parseJsonSafe(statusRes);
+                if (!statusRes.ok || statusPayload.status === 'error') {
+                  throw new Error(
+                    statusPayload.error || `Đẩy "${file.name}" lên GitHub thất bại.`
+                  );
+                }
+                if (statusPayload.status === 'cancelled') {
+                  return;
+                }
+                if (statusPayload.status === 'done' && statusPayload.track) {
+                  recordCompletedTrack(idx, file, statusPayload.track);
+                  return;
+                }
+                itemStates[idx].githubBytes = Math.max(
+                  itemStates[idx].githubBytes,
+                  statusPayload.githubBytesSent || 0
+                );
+                refreshBatchProgress(`Đẩy song song lên GitHub`);
+              }
+            } finally {
+              activeUploadIdsRef.current.delete(uploadId);
+            }
+          })();
+          scheduleGitHubJob(pollJob);
+        }
+      };
+
+      let nextFileIdx = 0;
+      const fileWorkerCount = Math.min(FILE_UPLOAD_CONCURRENCY, files.length);
+      const fileWorkers = Array.from({ length: fileWorkerCount }, async () => {
+        while (!ac.signal.aborted) {
+          const myFileIdx = nextFileIdx;
+          nextFileIdx += 1;
+          if (myFileIdx >= files.length) return;
+          await processSingleFile(myFileIdx);
+        }
+      });
+
+      await Promise.all(fileWorkers);
+
+      while (activeGitHubJobs.size > 0 && !ac.signal.aborted) {
+        await Promise.all(Array.from(activeGitHubJobs));
+      }
+
+      if (ac.signal.aborted || uploadedTracks.length === 0) {
+        return false;
+      }
+
+      const hasReleaseUpload = uploadedTracks.some((t) => Boolean(t.releaseTag));
+      setRepoInput(`${owner}/${repo}`);
+      setBranchInput(branch);
+      setPathInput(path);
+      if (hasReleaseUpload) {
+        setReleaseTagInput(cleanTag);
+        setSelectedReleaseTag('');
+        setSourceLabel(`Nguồn: ${owner}/${repo} · Release ${cleanTag}`);
+      } else {
+        setSourceLabel(`Nguồn: ${owner}/${repo} (${branch})`);
+      }
+      setIsSourceOpen(false);
+      addToast(
+        hasReleaseUpload
+          ? `Đã tải lên ${uploadedTracks.length} tệp vào Release "${cleanTag}" của ${owner}/${repo}!`
+          : `Đã tải lên ${uploadedTracks.length} tệp vào ${owner}/${repo}!`,
+        'success'
+      );
+      if (currentIndex === -1 && uploadedTracks.length > 0) {
+        void loadTrack(0, uploadedTracks, true);
+      }
+      return true;
+    } catch (err) {
+      ac.abort();
+      const pendingIds = Array.from(activeUploadIdsRef.current);
+      activeUploadIdsRef.current.clear();
+      if (pendingIds.length > 0) {
+        void fetch('/api/github/upload/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uploadIds: pendingIds }),
+        }).catch(() => {});
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return false;
+      }
+      const msg = err instanceof Error ? err.message : 'Lỗi khi tải tệp lên GitHub.';
+      setUploadError(msg);
+      addToast(msg, 'error');
+      return false;
+    } finally {
+      uploadAbortRef.current = null;
+      activeUploadIdsRef.current.clear();
+      setIsUploading(false);
+      setUploadProgressText(null);
+      setUploadPercent(null);
+    }
   };
 
   // Player utility handlers
@@ -904,6 +1469,7 @@ export default function App() {
             repoInput={repoInput}
             branchInput={branchInput}
             pathInput={pathInput}
+            releaseTagInput={releaseTagInput}
             recursive={recursive}
             isScanning={isScanning}
             isLoggedIn={Boolean(githubUser)}
@@ -911,6 +1477,7 @@ export default function App() {
             onRepoChange={setRepoInput}
             onBranchChange={setBranchInput}
             onPathChange={setPathInput}
+            onReleaseTagChange={setReleaseTagInput}
             onRecursiveChange={setRecursive}
             onSubmit={handleScanSubmit}
             onOpenMyRepos={() => {
@@ -923,9 +1490,16 @@ export default function App() {
               setRepoInput(entry.repo);
               setBranchInput(entry.branch || 'main');
               setPathInput(entry.path || '');
+              setReleaseTagInput(entry.releaseTag || '');
               const parsed = parseGitHubInput(entry.repo);
               if (parsed) {
-                void runRepoScan(parsed.owner, parsed.repo, entry.branch || 'main', entry.path || '');
+                void runRepoScan(
+                  parsed.owner,
+                  parsed.repo,
+                  entry.branch || 'main',
+                  entry.path || '',
+                  entry.releaseTag
+                );
               }
             }}
             onClearHistory={() => {
@@ -1045,6 +1619,7 @@ export default function App() {
             playlist={playlist}
             currentIndex={currentIndex}
             filter={filter}
+            selectedReleaseTag={selectedReleaseTag}
             searchQuery={searchQuery}
             sourceLabel={sourceLabel}
             autoplay={autoplay}
@@ -1052,6 +1627,7 @@ export default function App() {
             isScanning={isScanning}
             onSearchChange={setSearchQuery}
             onFilterChange={setFilter}
+            onReleaseTagChange={setSelectedReleaseTag}
             onAutoplayChange={setAutoplay}
             onSelectTrack={(idx) => void loadTrack(idx, undefined, true)}
             onToggleFavorite={toggleFavorite}
@@ -1089,6 +1665,7 @@ export default function App() {
           setRepoInput(repo.full_name);
           setBranchInput(repo.default_branch || 'main');
           setPathInput('');
+          setReleaseTagInput('');
           setIsReposOpen(false);
           void runRepoScan(repo.owner.login, repo.name, repo.default_branch || 'main', '');
         }}
@@ -1096,7 +1673,31 @@ export default function App() {
 
       <SourceModal
         isOpen={isSourceOpen}
-        onClose={() => setIsSourceOpen(false)}
+        isLoggedIn={Boolean(githubUser)}
+        defaultRepo={repoInput}
+        defaultBranch={branchInput}
+        defaultPath={pathInput}
+        defaultReleaseTag={releaseTagInput}
+        isUploading={isUploading}
+        uploadProgressText={uploadProgressText}
+        uploadPercent={uploadPercent}
+        uploadError={uploadError}
+        onClose={() => {
+          setUploadError(null);
+          setIsSourceOpen(false);
+        }}
+        onOpenLogin={() => {
+          setUploadError(null);
+          setIsSourceOpen(false);
+          setLoginError(null);
+          setIsLoginOpen(true);
+        }}
+        onFetchRepoReleases={(owner, repo) =>
+          fetchRepoReleasesApi(owner, repo, githubToken, githubAuthScheme)
+        }
+        onAddLocalFiles={handleAddLocalFiles}
+        onUploadToGitHub={handleUploadToGitHub}
+        onCancelUpload={() => void handleCancelUpload()}
         onImportJsonFile={handleImportJsonFile}
         onImportRawUrls={handleImportRawUrls}
       />
