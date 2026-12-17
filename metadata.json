@@ -1,0 +1,6 @@
+{
+  "name": "GitStream MV",
+  "description": "Trình phát Video & Nhạc trực tiếp từ GitHub với tính năng lưu đăng nhập an toàn, Equalizer 3 băng tần và Audio Visualizer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

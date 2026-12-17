@@ -453,19 +453,12 @@
                         <h2 class="font-bold text-sm sm:text-base text-white truncate">Danh sách phát</h2>
                         <span id="playlist-count" class="px-2 py-0.5 rounded-full bg-cyber-bg border border-cyber-border text-xs text-cyan-300 font-mono shrink-0">0</span>
                     </div>
-                    <button id="btn-load-demo" type="button" class="px-2.5 py-1 rounded-lg bg-cyber-bg hover:bg-cyber-cardHover border border-cyber-border text-[11px] font-medium text-purple-300 hover:text-purple-200 transition shrink-0 flex items-center gap-1.5" title="Nạp lại danh sách Demo">
-                        <i class="fa-solid fa-rotate-left"></i>
-                        <span>Demo</span>
-                    </button>
                 </div>
 
                 <!-- Source & Autoplay Row -->
                 <div class="flex items-center justify-between gap-2 text-[11px]">
-                    <span id="status-source" class="text-slate-400 truncate">Nguồn: Demo Playlist</span>
+                    <span id="status-source" class="text-slate-400 truncate">Nguồn: Chưa chọn nguồn</span>
                     <div class="flex items-center gap-3 shrink-0">
-                        <button id="btn-quick-play-demo" type="button" class="text-cyan-400 hover:text-cyan-300 font-semibold underline decoration-cyan-500/50 transition">
-                            Phát Video Demo
-                        </button>
                         <label class="flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
                             <input id="checkbox-autoplay" type="checkbox" checked class="accent-cyan-500 rounded w-3.5 h-3.5">
                             <span>Tự động chuyển bài</span>
@@ -766,44 +759,7 @@
         const VIDEO_EXTS = ['mp4', 'webm', 'mov', 'm4v', 'mkv'];
         const AUDIO_EXTS = ['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg'];
 
-        const DEMO_PLAYLIST = [
-            {
-                id: 'demo-1',
-                name: 'Big Buck Bunny (Demo Video MP4)',
-                url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-                type: 'video',
-                ext: 'MP4',
-                size: 158008374,
-                source: 'Demo'
-            },
-            {
-                id: 'demo-2',
-                name: 'Elephants Dream (Demo Video MP4)',
-                url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
-                type: 'video',
-                ext: 'MP4',
-                size: 170000000,
-                source: 'Demo'
-            },
-            {
-                id: 'demo-3',
-                name: 'SoundHelix Song 1 (Demo Audio MP3)',
-                url: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
-                type: 'audio',
-                ext: 'MP3',
-                size: 8900000,
-                source: 'Demo'
-            },
-            {
-                id: 'demo-4',
-                name: 'SoundHelix Song 2 (Demo Audio MP3)',
-                url: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3',
-                type: 'audio',
-                ext: 'MP3',
-                size: 10200000,
-                source: 'Demo'
-            }
-        ];
+        const DEMO_PLAYLIST = [];
 
         // ============================================================
         // 2. STATE MANAGEMENT
@@ -895,9 +851,7 @@
             searchInput: document.getElementById('search-input'),
             filterTabs: document.querySelectorAll('.filter-tab'),
             statusSource: document.getElementById('status-source'),
-            btnQuickPlayDemo: document.getElementById('btn-quick-play-demo'),
             checkboxAutoplay: document.getElementById('checkbox-autoplay'),
-            btnLoadDemo: document.getElementById('btn-load-demo'),
 
             quickRepoForm: document.getElementById('quick-repo-form'),
             inputRepo: document.getElementById('input-repo'),
@@ -1760,7 +1714,7 @@
                 loadTrack(state.currentIndex + 1, true);
                 return;
             }
-            showToast('Không thể phát trực tiếp tệp này trong khung nhúng. Bạn có thể bấm nút "Tab mới" để mở tệp hoặc bấm "Phát Video Demo".', 'error');
+            showToast('Không thể phát trực tiếp tệp này trong khung nhúng. Bạn có thể bấm nút "Tab mới" để mở tệp.', 'error');
         });
 
         // Player Controls
@@ -1831,11 +1785,7 @@
         }
         if (el.btnBlockedPlayDemo) {
             el.btnBlockedPlayDemo.addEventListener('click', () => {
-                state.playlist = [...DEMO_PLAYLIST];
-                el.statusSource.textContent = 'Nguồn: Demo Playlist';
-                renderPlaylist();
-                loadTrack(0, true);
-                showToast('Đang phát Video Demo trực tiếp!', 'success');
+                showToast('Danh sách Demo đã được gỡ bỏ. Hãy quét Repo GitHub hoặc nhập JSON/URL.', 'info');
             });
         }
         el.centerPlayOverlay.addEventListener('click', togglePlayPause);
@@ -1969,22 +1919,6 @@
                 renderPlaylist();
             });
         });
-
-        el.btnLoadDemo.addEventListener('click', () => {
-            state.playlist = [...DEMO_PLAYLIST];
-            el.statusSource.textContent = 'Nguồn: Demo Playlist';
-            loadTrack(0, true);
-            showToast('Đã nạp và phát danh sách Demo!', 'success');
-        });
-
-        if (el.btnQuickPlayDemo) {
-            el.btnQuickPlayDemo.addEventListener('click', () => {
-                state.playlist = [...DEMO_PLAYLIST];
-                el.statusSource.textContent = 'Nguồn: Demo Playlist';
-                loadTrack(0, true);
-                showToast('Đang phát Video Demo...', 'success');
-            });
-        }
 
         el.btnOpenLogin.addEventListener('click', () => {
             setLoginError('');
@@ -2128,8 +2062,8 @@
         // ============================================================
         window.addEventListener('DOMContentLoaded', () => {
             renderRepoHistory();
-            state.playlist = [...DEMO_PLAYLIST];
-            loadTrack(0, false);
+            state.playlist = [];
+            renderPlaylist();
 
             // Auto-login if token was remembered in localStorage
             if (state.githubToken) {
